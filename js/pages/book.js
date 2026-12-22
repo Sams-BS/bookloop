@@ -42,8 +42,7 @@ function bookPage(id) {
         </dl>
         <aside>${makePersonLink(seller)}${reportLink}</aside>
       </div>
-      <h2>More books</h2>
-      ${makeBookGrid(getSimilarBooks(book))}
+      ${makeSimilarBooks(book)}
     </div>`;
 }
 
@@ -83,6 +82,14 @@ function makePhotoButtons(book) {
 
 function showPhoto(bookId, index) {
   document.querySelector('.gallery .cover img').src = getBook(bookId).photos[index];
+}
+
+function makeSimilarBooks(book) {
+  const books = getSimilarBooks(book);
+  if (books.length === 0) {
+    return '';
+  }
+  return '<h2>More books</h2>' + makeBookGrid(books);
 }
 
 // Books of the same course come first, then the nearest ones.

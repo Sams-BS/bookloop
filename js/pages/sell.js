@@ -60,7 +60,7 @@ function getKeepText(price) {
 
 function makePreview(values) {
   const book = {
-    id: values.id || getNextId(data.listings),
+    id: values.id || 1,
     title: values.title || 'Your book',
     author: values.author || '',
     edition: values.edition || '1st',
@@ -120,10 +120,10 @@ async function addPhotos(input) {
   updatePhotos();
 }
 
-// Phone photos are too big for localStorage, so they are resized to 640 pixels.
+// Phone photos are big, so they are resized to 1000 pixels before they are sent.
 async function makePhotoSmall(file) {
   const image = await createImageBitmap(file);
-  const scale = Math.min(1, 640 / Math.max(image.width, image.height));
+  const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(image.width * scale);
   canvas.height = Math.round(image.height * scale);
@@ -133,7 +133,7 @@ async function makePhotoSmall(file) {
 
 // ---------- saving ----------
 
-function saveBook(event, id) {
+async function saveBook(event, id) {
   event.preventDefault();
   const values = readForm(event.target);
   const errors = findEmptyFields(values, [
@@ -146,44 +146,51 @@ function saveBook(event, id) {
     'pickup',
     'price'
   ]);
-  if (values.price && !(Number(values.price) > 0)) {
-    errors.price = 'Enter a price above 0.';
+  const price = Number(values.price);
+  if (values.price && !(Number.isInteger(price) && price >= 1 && price <= 100000)) {
+    errors.price = 'Enter a whole number from 1 to 100000.';
   }
   if (showErrors(event.target, errors)) {
     return;
   }
 
-  let book;
-  if (id) {
-    book = getBook(id);
-  } else {
-    book = {
-      id: getNextId(data.listings),
-      sellerId: currentUser.id,
-      status: 'Available',
-      removed: false,
-      added: Date.now()
+  const saved = await save(async function () {
+    const book = {
+      title: values.title,
+      author: values.author,
+      edition: values.edition,
+      condition: values.cond,
+      course: values.course,
+      uni: values.uni,
+      pickup: values.pickup,
+      price: price,
+      photos: await savePhotos()
     };
-    data.listings.push(book);
-  }
-  book.title = values.title;
-  book.author = values.author;
-  book.edition = values.edition;
-  book.cond = values.cond;
-  book.course = values.course;
-  book.uni = values.uni;
-  book.pickup = values.pickup;
-  book.price = Number(values.price);
-  book.photos = [...formPhotos];
+    if (id) {
+      return database.from('books').update(book).eq('id', id);
+    }
+    book.seller_id = currentUser.id;
+    return database.from('books').insert(book);
+  });
 
-  if (saveData()) {
+  if (saved) {
     showMessage(id ? 'Changes saved' : 'Your book is listed');
     goTo('mylistings');
-  } else {
-    // Go back to the last saved data. The form stays open.
-    data = loadData();
-    loadCurrentUser();
   }
+}
+
+// Uploads the new photos and returns the paths of all photos in the form.
+async function savePhotos() {
+  const paths = [];
+  for (const photo of formPhotos) {
+    // A photo that was just added is still a "data:" text. The others are already online.
+    if (photo.startsWith('data:')) {
+      paths.push(await uploadPhoto(photo));
+    } else {
+      paths.push(getPhotoPath(photo));
+    }
+  }
+  return paths;
 }
 
 // ---------- my books ----------
@@ -220,10 +227,11 @@ function makeMyBookRow(book) {
     </li>`;
 }
 
-function changeStatus(bookId, status) {
-  getBook(bookId).status = status;
-  saveData();
-  showMessage('Marked as ' + status.toLowerCase());
+async function changeStatus(bookId, status) {
+  if (await runAction('set_book_status', { book: bookId, new_status: status })) {
+    showMessage('Marked as ' + status.toLowerCase());
+  }
+  showPage();
 }
 
 function askToDelete(bookId) {
@@ -231,16 +239,9 @@ function askToDelete(bookId) {
   showPage();
 }
 
-function deleteBook(bookId) {
+async function deleteBook(bookId) {
   bookToDelete = null;
-  const orders = data.orders.filter((order) => order.listingId === bookId);
-
-  if (orders.some((order) => order.status === 'Accepted')) {
-    showMessage('Finish the open order for this book first.');
-  } else {
-    getBook(bookId).removed = true;
-    declineWaitingOrders(bookId);
-    saveData();
+  if (await runAction('delete_book', { book: bookId })) {
     showMessage('Book deleted');
   }
   showPage();

@@ -6,61 +6,58 @@ const QUICK_QUESTIONS = ['Is this still available?', 'Is this the latest edition
 
 function getMyChats() {
   const chats = data.chats.filter(
-    (chat) => chat.buyerId === currentUser.id || getBook(chat.listingId).sellerId === currentUser.id
+    (chat) => chat.buyerId === currentUser.id || chat.sellerId === currentUser.id
   );
   return chats.sort((a, b) => getLastMessageTime(b) - getLastMessageTime(a));
 }
 
 function getLastMessageTime(chat) {
-  if (chat.msgs.length === 0) {
+  if (chat.messages.length === 0) {
     return 0;
   }
-  return chat.msgs[chat.msgs.length - 1].at;
+  return chat.messages[chat.messages.length - 1].sentAt;
 }
 
 function findChat(bookId, buyerId) {
-  return data.chats.find((chat) => chat.listingId === bookId && chat.buyerId === buyerId);
+  return data.chats.find((chat) => chat.bookId === bookId && chat.buyerId === buyerId);
 }
 
 function getOtherPerson(chat) {
   if (chat.buyerId === currentUser.id) {
-    return getUser(getBook(chat.listingId).sellerId);
+    return getUser(chat.sellerId);
   }
   return getUser(chat.buyerId);
 }
 
-// chat.read keeps how many messages each student has already seen.
-function countNewMessages(chat) {
-  const seen = chat.read[currentUser.id] || 0;
-  const newMessages = chat.msgs.slice(seen);
-  return newMessages.filter((message) => message.from !== currentUser.id).length;
+function getMySide(chat) {
+  return chat.buyerId === currentUser.id ? 'buyer' : 'seller';
 }
 
-function markChatAsRead(chat) {
-  if (chat.read[currentUser.id] !== chat.msgs.length) {
-    chat.read[currentUser.id] = chat.msgs.length;
-    saveData();
+// chat.seen keeps the id of the last message each student has seen.
+function countNewMessages(chat) {
+  const lastSeen = chat.seen[getMySide(chat)];
+  const newMessages = chat.messages.filter(
+    (message) => message.id > lastSeen && message.from !== currentUser.id
+  );
+  return newMessages.length;
+}
+
+async function markChatAsRead(chat) {
+  if (countNewMessages(chat) > 0) {
+    chat.seen[getMySide(chat)] = chat.messages[chat.messages.length - 1].id;
+    await database.rpc('mark_chat_read', { chat: chat.id });
   }
 }
 
 // Opens the chat about a book. Creates it if the two students never talked before.
-function openChat(bookId, buyerId) {
-  let chat = findChat(bookId, buyerId);
-  if (!chat) {
-    chat = {
-      id: getNextId(data.chats),
-      listingId: bookId,
-      buyerId: buyerId,
-      confirm: { buyer: false, seller: false },
-      agreedPrice: null,
-      pickup: null,
-      read: {},
-      msgs: []
-    };
-    data.chats.push(chat);
-    saveData();
+async function openChat(bookId, buyerId) {
+  if (!findChat(bookId, buyerId)) {
+    const created = await runAction('open_chat', { book: bookId, buyer: buyerId });
+    if (!created) {
+      return;
+    }
   }
-  goTo('chat-' + chat.id);
+  goTo('chat-' + findChat(bookId, buyerId).id);
 }
 
 function chatWithSeller(bookId) {
@@ -84,7 +81,7 @@ function chatsPage() {
 function makeChatList(openChatId) {
   let html = '';
   for (const chat of getMyChats()) {
-    const book = getBook(chat.listingId);
+    const book = getBook(chat.bookId);
     const newCount = countNewMessages(chat);
     html += `
       <li>
@@ -103,24 +100,24 @@ function makeChatList(openChatId) {
 }
 
 function getLastMessageText(chat) {
-  const message = chat.msgs[chat.msgs.length - 1];
+  const message = chat.messages[chat.messages.length - 1];
   if (!message) return 'Say hello';
-  if (message.type === 'offer') return 'Offer: ' + formatMoney(message.offer.price);
-  if (message.type === 'pickup') return 'Pickup: ' + message.pickup.place;
+  if (message.type === 'offer') return 'Offer: ' + formatMoney(message.price);
+  if (message.type === 'pickup') return 'Pickup: ' + message.place;
   return message.text;
 }
 
 function chatPage(id) {
   const chat = getChat(id);
-  const book = chat ? getBook(chat.listingId) : null;
-  if (!chat || (chat.buyerId !== currentUser.id && book.sellerId !== currentUser.id)) {
+  const book = chat ? getBook(chat.bookId) : null;
+  if (!chat) {
     return notFoundPage('Chat not found.');
   }
   markChatAsRead(chat);
 
   let messages = '<p class="soft">Say hello.</p>';
-  if (chat.msgs.length > 0) {
-    messages = chat.msgs.map((message, index) => makeMessage(chat, message, index)).join('');
+  if (chat.messages.length > 0) {
+    messages = chat.messages.map((message) => makeBubble(chat, message)).join('');
   }
   const isBuyer = chat.buyerId === currentUser.id;
 
@@ -154,55 +151,53 @@ function makeQuickQuestions(chat) {
 
 // ---------- one message ----------
 
-function makeMessage(chat, message, index) {
+function makeBubble(chat, message) {
   const isMine = message.from === currentUser.id;
   let content = escapeHtml(message.text || '');
   if (message.type === 'offer') {
-    content = makeOfferMessage(chat, message, index, isMine);
+    content = makeOfferMessage(chat, message, isMine);
   } else if (message.type === 'pickup') {
-    content = makePickupMessage(chat, message, index, isMine);
+    content = makePickupMessage(message, isMine);
   }
   return `
     <div class="msg ${message.type} ${isMine ? 'mine' : ''}">
       <div>${content}</div>
-      <time>${formatDate(message.at)}</time>
+      <time>${formatDate(message.sentAt)}</time>
     </div>`;
 }
 
-function makeOfferMessage(chat, message, index, isMine) {
-  const offer = message.offer;
+function makeOfferMessage(chat, message, isMine) {
   let label = 'Offer';
-  if (offer.state === 'accepted') label = 'Offer accepted';
-  if (offer.state === 'rejected') label = 'Offer declined';
+  if (message.state === 'accepted') label = 'Offer accepted';
+  if (message.state === 'rejected') label = 'Offer declined';
 
   // The price cannot change after the order was accepted.
-  const order = getOpenOrder(chat.listingId, chat.buyerId);
+  const order = getOpenOrder(chat.bookId, chat.buyerId);
   const orderAccepted = order && order.status === 'Accepted';
 
   let buttons = '';
-  if (!isMine && offer.state === 'pending' && !orderAccepted) {
+  if (!isMine && message.state === 'pending' && !orderAccepted) {
     buttons = `
       <div class="acts">
-        <button class="btn" onclick="acceptOffer(${chat.id}, ${index})">Accept</button>
-        <button class="btn line" onclick="declineOffer(${chat.id}, ${index})">Decline</button>
+        <button class="btn" onclick="answerOffer(${message.id}, true)">Accept</button>
+        <button class="btn line" onclick="answerOffer(${message.id}, false)">Decline</button>
       </div>`;
   }
-  return `<strong>${formatMoney(offer.price)}</strong><span>${label}</span>${buttons}`;
+  return `<strong>${formatMoney(message.price)}</strong><span>${label}</span>${buttons}`;
 }
 
-function makePickupMessage(chat, message, index, isMine) {
-  const pickup = message.pickup;
+function makePickupMessage(message, isMine) {
   let button = '';
-  if (!isMine && pickup.state === 'pending') {
+  if (!isMine && message.state === 'pending') {
     button = `
       <div class="acts">
-        <button class="btn" onclick="acceptPickup(${chat.id}, ${index})">Agree</button>
+        <button class="btn" onclick="acceptPickup(${message.id})">Agree</button>
       </div>`;
   }
   return `
     ${drawIcon('pin')}
-    <strong>${escapeHtml(pickup.place)}</strong>
-    <span>${formatDate(pickup.at)}${pickup.state === 'accepted' ? ', agreed' : ''}</span>
+    <strong>${escapeHtml(message.place)}</strong>
+    <span>${formatDate(message.time)}${message.state === 'accepted' ? ', agreed' : ''}</span>
     ${button}`;
 }
 
@@ -248,7 +243,7 @@ function makeDealBox(chat, book, isBuyer) {
     html += `
       <p class="place">
         ${drawIcon('pin')}
-        <span><b>${escapeHtml(chat.pickup.place)}</b><br>${formatDate(chat.pickup.at)}</span>
+        <span><b>${escapeHtml(chat.pickup.place)}</b><br>${formatDate(chat.pickup.time)}</span>
       </p>`;
   }
   if (book.status !== 'Sold') {
@@ -281,88 +276,58 @@ function getTomorrow() {
 
 // ---------- sending ----------
 
-function addMessage(chat, message) {
-  message.from = currentUser.id;
-  message.at = Date.now();
-  chat.msgs.push(message);
-  saveData();
-  showPage();
+// Runs a chat action and draws the chat again.
+async function runChatAction(name, values) {
+  const worked = await runAction(name, values);
+  if (worked) {
+    showPage();
+  }
+  return worked;
 }
 
-function submitMessage(event, chatId) {
+async function submitMessage(event, chatId) {
   event.preventDefault();
   const text = readForm(event.target).text;
-  if (text) {
-    addMessage(getChat(chatId), { type: 'text', text: text });
+  if (text && (await runChatAction('send_message', { chat: chatId, message: text }))) {
     document.getElementById('message').focus();
   }
 }
 
 function sendQuickQuestion(chatId, index) {
-  addMessage(getChat(chatId), { type: 'text', text: QUICK_QUESTIONS[index] });
+  runChatAction('send_message', { chat: chatId, message: QUICK_QUESTIONS[index] });
 }
 
 function submitOffer(event, chatId) {
   event.preventDefault();
   const price = Number(readForm(event.target).price);
-  if (price > 0) {
-    addMessage(getChat(chatId), { type: 'offer', offer: { price: price, state: 'pending' } });
+  if (Number.isInteger(price) && price > 0) {
+    runChatAction('send_offer', { chat: chatId, offer: price });
   } else {
-    showMessage('Enter your offer.');
+    showMessage('Enter your offer as a whole number.');
   }
 }
 
-function acceptOffer(chatId, index) {
-  const chat = getChat(chatId);
-  const offer = chat.msgs[index].offer;
-  offer.state = 'accepted';
-  chat.agreedPrice = offer.price;
-
-  // If the buyer already sent a request, it gets the new price.
-  const order = getOpenOrder(chat.listingId, chat.buyerId);
-  if (order && order.status === 'Pending') {
-    order.price = offer.price;
-  }
-  addMessage(chat, { type: 'text', text: `Deal at ${formatMoney(offer.price)}.` });
-}
-
-function declineOffer(chatId, index) {
-  const chat = getChat(chatId);
-  chat.msgs[index].offer.state = 'rejected';
-  addMessage(chat, { type: 'text', text: 'Sorry, I can’t go that low.' });
+function answerOffer(messageId, accept) {
+  runChatAction('answer_offer', { message: messageId, accept: accept });
 }
 
 function submitPickup(event, chatId) {
   event.preventDefault();
   const values = readForm(event.target);
-  const time = new Date(values.time).getTime();
-  if (time > Date.now()) {
-    const pickup = { place: values.place, at: time, state: 'pending' };
-    addMessage(getChat(chatId), { type: 'pickup', pickup: pickup });
+  const time = new Date(values.time);
+  if (time.getTime() > Date.now()) {
+    runChatAction('send_pickup', { chat: chatId, place: values.place, pickup_at: time.toISOString() });
   } else {
     showErrors(event.target, { time: 'Pick a time in the future.' });
   }
 }
 
-function acceptPickup(chatId, index) {
-  const chat = getChat(chatId);
-  const pickup = chat.msgs[index].pickup;
-  pickup.state = 'accepted';
-  chat.pickup = { place: pickup.place, at: pickup.at };
-  saveData();
-  showMessage('Pickup agreed');
-  showPage();
+async function acceptPickup(messageId) {
+  if (await runChatAction('accept_pickup', { message: messageId })) {
+    showMessage('Pickup agreed');
+  }
 }
 
 function confirmDeal(chatId) {
-  const chat = getChat(chatId);
-  if (chat.buyerId === currentUser.id) {
-    chat.confirm.buyer = true;
-  } else {
-    chat.confirm.seller = true;
-  }
-  if (chat.confirm.buyer && chat.confirm.seller && !chat.agreedPrice) {
-    chat.agreedPrice = getBook(chat.listingId).price;
-  }
-  addMessage(chat, { type: 'text', text: 'I confirm the deal.' });
+  runChatAction('confirm_deal', { chat: chatId });
 }

@@ -1,5 +1,24 @@
 // Home page
 
+// Only for the "Find it" picture.
+const EXAMPLE_BOOKS = [
+  {
+    id: 1,
+    title: 'Computer Security',
+    author: 'W. Stallings',
+    course: 'CSE487 Computer and Cyber Security',
+    photos: []
+  },
+  { id: 2, title: 'Machine Learning', author: 'E. Alpaydin', course: 'CSE475 Machine Learning', photos: [] },
+  {
+    id: 5,
+    title: 'Software Engineering',
+    author: 'I. Sommerville',
+    course: 'CSE412 Software Engineering',
+    photos: []
+  }
+];
+
 function homePage() {
   const books = getVisibleBooks().filter((book) => book.status === 'Available');
   const nearBooks = [...books].sort(compareNearest).slice(0, 6);
@@ -15,7 +34,7 @@ function homePage() {
           <button>Search</button>
         </form>
       </div>
-      <div class="shelf"><div>${books.slice(0, 20).map(drawSpine).join('')}</div></div>
+      ${makeShelf(books)}
     </section>
 
     <section class="wrap band">
@@ -26,15 +45,15 @@ function homePage() {
     <section class="wrap band">
       <div class="head">
         <h2>Close to you</h2>
-        <a href="#browse">See all ${books.length} books</a>
+        <a href="#browse">See all books</a>
       </div>
-      ${makeBookGrid(nearBooks)}
+      ${makeNearBooks(nearBooks)}
     </section>
 
     <section class="steps">
       <div class="wrap">
         <div>
-          <div class="scene find">${nearBooks.slice(0, 3).map(drawCover).join('')}</div>
+          <div class="scene find">${EXAMPLE_BOOKS.map(drawCover).join('')}</div>
           <h3>Find it</h3>
         </div>
         <div>
@@ -58,6 +77,20 @@ function homePage() {
       </div>
       <div class="slip" id="calculator">${makeCalculator(500)}</div>
     </section>`;
+}
+
+function makeShelf(books) {
+  if (books.length === 0) {
+    return '<div class="shelf"></div>';
+  }
+  return `<div class="shelf"><div>${books.slice(0, 20).map(drawSpine).join('')}</div></div>`;
+}
+
+function makeNearBooks(books) {
+  if (books.length === 0) {
+    return makeEmptyMessage('No books yet. Be the first to sell one.', '#sell', 'Sell a book');
+  }
+  return makeBookGrid(books);
 }
 
 function makeCourseButton(course, index) {

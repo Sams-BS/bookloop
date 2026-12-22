@@ -13,7 +13,7 @@ function ordersPage() {
   if (orders.length === 0) {
     return makePage('Orders', makeEmptyMessage('No orders yet.', '#browse', 'Browse books'));
   }
-  orders.sort((a, b) => b.at - a.at);
+  orders.sort((a, b) => b.sentAt - a.sentAt);
   const openOrders = orders.filter((order) => order.status === 'Pending' || order.status === 'Accepted');
   const pastOrders = orders.filter((order) => !openOrders.includes(order));
 
@@ -25,7 +25,7 @@ function ordersPage() {
 }
 
 function makeOrderCard(order) {
-  const book = getBook(order.listingId);
+  const book = getBook(order.bookId);
   const isSeller = order.sellerId === currentUser.id;
   const other = getUser(isSeller ? order.buyerId : order.sellerId);
   const isOpen = order.status === 'Pending' || order.status === 'Accepted';
@@ -66,10 +66,10 @@ function makeProgress(order) {
 }
 
 function makePickupLine(order) {
-  const chat = findChat(order.listingId, order.buyerId);
+  const chat = findChat(order.bookId, order.buyerId);
   let text = 'Pickup not set. Agree it in chat.';
   if (chat && chat.pickup) {
-    text = escapeHtml(chat.pickup.place) + ', ' + formatDate(chat.pickup.at);
+    text = escapeHtml(chat.pickup.place) + ', ' + formatDate(chat.pickup.time);
   }
   return `<p class="place">${drawIcon('pin')}${text}</p>`;
 }
@@ -79,9 +79,9 @@ function makeOrderButtons(order, isSeller) {
   if (order.status === 'Pending' && isSeller) {
     html += `
       <button class="btn" onclick="acceptOrder(${order.id})">Accept</button>
-      <button class="btn line" onclick="closeOrder(${order.id}, 'Declined')">Decline</button>`;
+      <button class="btn line" onclick="closeOrder(${order.id})">Decline</button>`;
   } else if (order.status === 'Pending') {
-    html += `<button class="btn line" onclick="closeOrder(${order.id}, 'Cancelled')">Cancel request</button>`;
+    html += `<button class="btn line" onclick="closeOrder(${order.id})">Cancel request</button>`;
   } else {
     const iConfirmed = isSeller ? order.done.seller : order.done.buyer;
     if (iConfirmed) {
@@ -92,7 +92,7 @@ function makeOrderButtons(order, isSeller) {
     }
   }
   html += `
-    <button class="btn line" onclick="openChat(${order.listingId}, ${order.buyerId})">
+    <button class="btn line" onclick="openChat(${order.bookId}, ${order.buyerId})">
       ${drawIcon('chat')}Chat
     </button>`;
   return `<div class="acts">${html}</div>`;
@@ -100,99 +100,48 @@ function makeOrderButtons(order, isSeller) {
 
 // ---------- order steps ----------
 
-function requestBook(bookId) {
+async function requestBook(bookId) {
   if (!currentUser) {
     pageAfterLogin = 'listing-' + bookId;
     goTo('login');
     return;
   }
-  const book = getBook(bookId);
-  if (book.status !== 'Available' || getOpenOrder(bookId, currentUser.id)) {
-    showPage();
-    return;
+  if (await runAction('request_book', { book: bookId })) {
+    showMessage('Request sent');
+    goTo('orders');
   }
-  const chat = findChat(bookId, currentUser.id);
-  const agreedPrice = chat ? chat.agreedPrice : null;
-
-  data.orders.push({
-    id: getNextId(data.orders),
-    listingId: bookId,
-    buyerId: currentUser.id,
-    sellerId: book.sellerId,
-    status: 'Pending',
-    price: agreedPrice || book.price,
-    at: Date.now(),
-    done: { buyer: false, seller: false },
-    reviews: {}
-  });
-  saveData();
-  showMessage('Request sent');
-  goTo('orders');
 }
 
-function acceptOrder(orderId) {
-  const order = getOrder(orderId);
-  const book = getBook(order.listingId);
-  if (book.status !== 'Available') {
-    showMessage('This book is already ' + book.status.toLowerCase() + '.');
-    return;
+async function acceptOrder(orderId) {
+  if (await runAction('accept_order', { order_id: orderId })) {
+    showMessage('Accepted. The book is reserved.');
   }
-  order.status = 'Accepted';
-  book.status = 'Reserved';
-  declineWaitingOrders(book.id);
-  saveData();
-  showMessage('Accepted. The book is reserved.');
   showPage();
 }
 
-// Only one student can get the book, so the other requests are declined.
-function declineWaitingOrders(bookId) {
-  for (const order of data.orders) {
-    if (order.listingId === bookId && order.status === 'Pending') {
-      order.status = 'Declined';
-    }
+// The seller declines the request, or the buyer cancels it.
+async function closeOrder(orderId) {
+  if (await runAction('close_order', { order_id: orderId })) {
+    showMessage('Request closed');
   }
-}
-
-function closeOrder(orderId, status) {
-  getOrder(orderId).status = status;
-  saveData();
-  showMessage('Request ' + status.toLowerCase());
   showPage();
 }
 
 // The sale is complete when both students confirm. Then the seller owes the 5% fee.
-function confirmHandover(orderId) {
-  const order = getOrder(orderId);
-  if (order.sellerId === currentUser.id) {
-    order.done.seller = true;
-  } else {
-    order.done.buyer = true;
+async function confirmHandover(orderId) {
+  if (await runAction('confirm_handover', { order_id: orderId })) {
+    const isCompleted = getOrder(orderId).status === 'Completed';
+    showMessage(isCompleted ? 'Done. The book has a new owner.' : 'Handover confirmed');
   }
-
-  if (order.done.buyer && order.done.seller) {
-    order.status = 'Completed';
-    getBook(order.listingId).status = 'Sold';
-    data.fees.push({
-      id: getNextId(data.fees),
-      orderId: order.id,
-      amount: getFee(order.price),
-      status: 'Unpaid',
-      method: '',
-      ref: ''
-    });
-    showMessage('Done. The book has a new owner.');
-  } else {
-    showMessage('Handover confirmed');
-  }
-  saveData();
   showPage();
 }
 
 // ---------- reviews ----------
 
 function makeReviewPart(order, other) {
-  const myReview = order.reviews[currentUser.id];
+  const myReview = data.reviews.find(
+    (review) => review.orderId === order.id && review.writerId === currentUser.id
+  );
   if (myReview) {
     return `<p>You rated ${makeStars(myReview.rating)}</p>`;
   }
@@ -214,16 +163,14 @@ function makeReviewPart(order, other) {
     </form>`;
 }
 
-function submitReview(event, orderId) {
+async function submitReview(event, orderId) {
   event.preventDefault();
   const values = readForm(event.target);
-  getOrder(orderId).reviews[currentUser.id] = {
-    rating: Number(values.rating),
-    comment: values.comment
-  };
-  saveData();
-  showMessage('Review posted');
-  showPage();
+  const review = { order_id: orderId, rating: Number(values.rating), comment: values.comment };
+  if (await runAction('post_review', review)) {
+    showMessage('Review posted');
+    showPage();
+  }
 }
 
 // ---------- fees ----------
@@ -281,7 +228,7 @@ function makeFeeRow(fee) {
   }
   return `
     <li>
-      ${makeBookRow(getBook(order.listingId), order.price)}
+      ${makeBookRow(getBook(order.bookId), order.price)}
       <span>
         <b>${formatMoney(fee.amount)}</b> ${makeBadge(fee.status)}<br>
         <small>${currentUser.role === 'admin' ? escapeHtml(seller.name) : '5% of the sale'}</small>
@@ -290,18 +237,16 @@ function makeFeeRow(fee) {
     </li>`;
 }
 
-function submitPayment(event, feeId) {
+async function submitPayment(event, feeId) {
   event.preventDefault();
   const values = readForm(event.target);
   if (!values.ref) {
     showMessage('Enter the transaction ID.');
     return;
   }
-  const fee = findById(data.fees, feeId);
-  fee.status = 'Paid';
-  fee.method = values.method;
-  fee.ref = values.ref;
-  saveData();
-  showMessage('Payment recorded');
-  showPage();
+  const payment = { fee: feeId, pay_method: values.method, pay_ref: values.ref };
+  if (await runAction('pay_fee', payment)) {
+    showMessage('Payment recorded');
+    showPage();
+  }
 }

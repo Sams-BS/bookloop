@@ -23,26 +23,22 @@ function reportPage(type, id) {
   );
 }
 
-function submitReport(event, type, targetId) {
+async function submitReport(event, type, targetId) {
   event.preventDefault();
   const values = readForm(event.target);
   if (showErrors(event.target, findEmptyFields(values, ['reason', 'note']))) {
     return;
   }
-  data.reports.push({
-    id: getNextId(data.reports),
-    by: currentUser.id,
-    type: type,
-    target: targetId,
-    reason: values.reason,
-    note: values.note,
-    status: 'Pending',
-    decision: '',
-    at: Date.now()
-  });
-  saveData();
-  showMessage('Report sent');
-  goTo('browse');
+  const report = { reporter_id: currentUser.id, reason: values.reason, note: values.note };
+  if (type === 'listing') {
+    report.book_id = targetId;
+  } else {
+    report.user_id = targetId;
+  }
+  if (await save(() => database.from('reports').insert(report))) {
+    showMessage('Report sent');
+    goTo('browse');
+  }
 }
 
 // ---------- admin page ----------
@@ -50,7 +46,7 @@ function submitReport(event, type, targetId) {
 function adminPage(tab) {
   let content;
   if (tab === 'users') {
-    content = makeUserList() + makeAddUserForm();
+    content = makeUserList();
   } else if (tab === 'fees') {
     content = makeFeeList(data.fees);
   } else {
@@ -85,38 +81,37 @@ function makeReportList() {
 
 // The student a report is about. For a book, that is the seller.
 function getReportedUser(report) {
-  if (report.type === 'listing') {
-    return getUser(getBook(report.target).sellerId);
+  if (report.bookId) {
+    return getUser(getBook(report.bookId).sellerId);
   }
-  return getUser(report.target);
+  return getUser(report.userId);
 }
 
 function makeReportCard(report) {
-  const isBook = report.type === 'listing';
-  const target = isBook ? makeBookRow(getBook(report.target)) : makePersonLink(getUser(report.target));
+  const target = report.bookId ? makeBookRow(getBook(report.bookId)) : makePersonLink(getUser(report.userId));
   const isFinished = report.status === 'Resolved';
   return `
     <article class="report">
       <header>${target}${makeBadge(report.status)}</header>
       <h3>${escapeHtml(report.reason)}</h3>
       <p>${escapeHtml(report.note)}</p>
-      <p class="soft">From ${escapeHtml(getUser(report.by).name)}, ${formatDate(report.at)}</p>
+      <p class="soft">From ${escapeHtml(getUser(report.reporterId).name)}, ${formatDate(report.sentAt)}</p>
       ${isFinished ? `<p><b>${escapeHtml(report.decision)}</b></p>` : makeDecisionForm(report)}
     </article>`;
 }
 
 function makeDecisionForm(report) {
-  const isBook = report.type === 'listing';
+  const isBook = report.bookId !== null;
   const user = getReportedUser(report);
   let buttons = '';
-  if (isBook && !getBook(report.target).removed) {
-    buttons += `<button class="btn red" onclick="removeReportedBook(${report.id})">Remove book</button>`;
+  if (isBook && !getBook(report.bookId).removed) {
+    buttons += `<button class="btn red" onclick="closeReport(${report.id}, 'remove')">Remove book</button>`;
   }
   if (!user.blocked && user.id !== currentUser.id) {
     const label = isBook ? 'Block seller' : 'Block student';
-    buttons += `<button class="btn red" onclick="blockReportedUser(${report.id})">${label}</button>`;
+    buttons += `<button class="btn red" onclick="closeReport(${report.id}, 'block')">${label}</button>`;
   }
-  buttons += `<button class="btn line" onclick="closeReport(${report.id}, 'No action.')">No action</button>`;
+  buttons += `<button class="btn line" onclick="closeReport(${report.id}, 'none')">No action</button>`;
   return `
     <div class="field">
       <label for="decision-${report.id}">Decision note</label>
@@ -125,38 +120,17 @@ function makeDecisionForm(report) {
     <div class="acts">${buttons}</div>`;
 }
 
-// Returns false if the admin forgot to write a note.
-function closeReport(reportId, decision) {
+// action is 'remove' (the book), 'block' (the student or seller) or 'none'
+async function closeReport(reportId, action) {
   const input = document.getElementById('decision-' + reportId);
   const note = input.value.trim();
   if (!note) {
     showMessage('Write a decision note first.');
     input.focus();
-    return false;
+    return;
   }
-  const report = findById(data.reports, reportId);
-  report.status = 'Resolved';
-  report.decision = decision + ' ' + note;
-  saveData();
-  showMessage('Report closed');
-  showPage();
-  return true;
-}
-
-function removeReportedBook(reportId) {
-  if (closeReport(reportId, 'Book removed.')) {
-    const book = getBook(findById(data.reports, reportId).target);
-    book.removed = true;
-    declineWaitingOrders(book.id);
-    saveData();
-    showPage();
-  }
-}
-
-function blockReportedUser(reportId) {
-  if (closeReport(reportId, 'Account blocked.')) {
-    getReportedUser(findById(data.reports, reportId)).blocked = true;
-    saveData();
+  if (await runAction('close_report', { report: reportId, action: action, decision_note: note })) {
+    showMessage('Report closed');
     showPage();
   }
 }
@@ -164,53 +138,41 @@ function blockReportedUser(reportId) {
 // ---------- students ----------
 
 function makeUserList() {
-  let html = '';
-  for (const user of data.users) {
-    let button = '<small>You</small>';
-    if (user.id !== currentUser.id) {
-      button = `
-        <button class="btn ${user.blocked ? '' : 'line'}" onclick="toggleBlock(${user.id})">
+  return `<ul class="rows">${data.users.map(makeUserRow).join('')}</ul>`;
+}
+
+function makeUserRow(user) {
+  let buttons = '<small>You</small>';
+  if (user.id !== currentUser.id) {
+    const isAdmin = user.role === 'admin';
+    buttons = `
+      <span class="acts">
+        <button class="btn line" onclick="changeRole(${user.id}, '${isAdmin ? 'student' : 'admin'}')">
+          ${isAdmin ? 'Remove admin' : 'Make admin'}
+        </button>
+        <button class="btn ${user.blocked ? '' : 'line'}" onclick="changeBlocked(${user.id}, ${!user.blocked})">
           ${user.blocked ? 'Unblock' : 'Block'}
-        </button>`;
-    }
-    html += `
-      <li>
-        ${makePersonLink(user, escapeHtml(user.email))}
-        <small>${user.role === 'admin' ? 'Admin' : escapeHtml(user.uni)}</small>
-        ${button}
-      </li>`;
+        </button>
+      </span>`;
   }
-  return `<ul class="rows">${html}</ul>`;
-}
-
-function toggleBlock(userId) {
-  const user = getUser(userId);
-  user.blocked = !user.blocked;
-  saveData();
-  showMessage(user.blocked ? 'Blocked' : 'Unblocked');
-  showPage();
-}
-
-function makeAddUserForm() {
   return `
-    <h2>Add an account</h2>
-    <form class="panel" novalidate onsubmit="submitNewUser(event)">
-      ${makeInput('name', 'Full name')}
-      ${makeInput('email', 'Email', '', 'type="email"')}
-      ${makeInput('password', 'Password, 6 characters or more', '', 'type="password" autocomplete="new-password"')}
-      ${makeSelect('role', 'Type', ['Student', 'Admin'], 'Student')}
-      <button class="btn">Add account</button>
-    </form>`;
+    <li>
+      ${makePersonLink(user, escapeHtml(user.email))}
+      <small>${user.role === 'admin' ? 'Admin' : escapeHtml(user.uni)}</small>
+      ${buttons}
+    </li>`;
 }
 
-async function submitNewUser(event) {
-  event.preventDefault();
-  const form = event.target;
-  const values = readForm(form);
-  if (showErrors(form, checkNewAccount(values, ['name', 'email', 'password']))) {
-    return;
+async function changeBlocked(userId, blocked) {
+  if (await runAction('set_blocked', { user_id: userId, new_blocked: blocked })) {
+    showMessage(blocked ? 'Blocked' : 'Unblocked');
+    showPage();
   }
-  await addUser(values, values.role === 'Admin' ? 'admin' : 'student');
-  showMessage('Account added');
-  showPage();
+}
+
+async function changeRole(userId, role) {
+  if (await runAction('set_role', { user_id: userId, new_role: role })) {
+    showMessage(role === 'admin' ? 'This student is now an admin' : 'Admin removed');
+    showPage();
+  }
 }

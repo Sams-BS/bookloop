@@ -1520,3 +1520,20 @@ fieldset input:focus-visible + label {
 .cover b {
   overflow-wrap: anywhere;
 }
+
+/* While something is being saved */
+.saving {
+  cursor: progress;
+}
+.saving .btn,
+.btn:disabled {
+  opacity: 0.6;
+}
+
+/* Small phones: long course names must fit in the tile */
+@media (max-width: 700px) {
+  .courses button {
+    font-size: 0.85rem;
+    padding: 12px 9px;
+  }
+}

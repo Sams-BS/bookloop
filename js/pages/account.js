@@ -3,7 +3,6 @@
 let pageAfterLogin = ''; // where to go after logging in
 
 function loginPage() {
-  const demoUsers = data.users.filter((user) => user.demo);
   return `
     <div class="auth">
       <div class="wrap">
@@ -14,19 +13,8 @@ function loginPage() {
           <button class="btn">Log in</button>
           <p>New here? <a href="#register">Create an account</a></p>
         </form>
-        <div class="demo">
-          <h2>Or try it as</h2>
-          ${demoUsers.map(makeDemoButton).join('')}
-        </div>
       </div>
     </div>`;
-}
-
-function makeDemoButton(user) {
-  return `
-    <button onclick="loginAsDemo(${user.id})" ${user.blocked ? 'disabled' : ''}>
-      ${makeAvatar(user)}<b>${escapeHtml(user.name)}</b>
-    </button>`;
 }
 
 function registerPage() {
@@ -52,20 +40,22 @@ function registerPage() {
 
 // ---------- logging in and out ----------
 
-function finishLogin(user, message) {
-  setCurrentUser(user);
+// Runs after a login or a registration that worked.
+async function finishLogin(message) {
+  await loadData();
+  if (!currentUser) {
+    await database.auth.signOut();
+    showMessage('This account is blocked.');
+    return;
+  }
+  startLiveUpdates();
   showMessage(message);
   let nextPage = pageAfterLogin;
   if (!nextPage) {
-    nextPage = user.role === 'admin' ? 'admin' : 'browse';
+    nextPage = currentUser.role === 'admin' ? 'admin' : 'browse';
   }
   pageAfterLogin = '';
   goTo(nextPage);
-}
-
-function loginAsDemo(userId) {
-  const user = getUser(userId);
-  finishLogin(user, 'Hi, ' + user.name);
 }
 
 async function submitLogin(event) {
@@ -75,32 +65,44 @@ async function submitLogin(event) {
   if (showErrors(form, findEmptyFields(values, ['email', 'password']))) {
     return;
   }
-  const user = findUserByEmail(values.email);
-  if (!user || !(await isPasswordCorrect(user, values.password))) {
-    showErrors(form, { password: 'Email or password is wrong.' });
-  } else if (user.blocked) {
-    showErrors(form, { email: 'This account is blocked.' });
-  } else {
-    finishLogin(user, 'Hi, ' + user.name);
+  const button = form.querySelector('.btn');
+  button.disabled = true; // so a double click does not send the form twice
+  const answer = await database.auth.signInWithPassword({
+    email: values.email,
+    password: values.password
+  });
+  button.disabled = false;
+  if (answer.error) {
+    showErrors(form, { password: getLoginErrorText(answer.error) });
+    return;
   }
+  await finishLogin('Welcome back');
 }
 
-function logout() {
-  setCurrentUser(null);
+function getLoginErrorText(error) {
+  if (error.code === 'invalid_credentials') {
+    return 'Email or password is wrong.';
+  }
+  if (error.code === 'email_not_confirmed') {
+    return 'Open the link in the email we sent you first.';
+  }
+  return getErrorText(error);
+}
+
+async function logout() {
+  await database.auth.signOut();
+  await loadData();
   showMessage('Logged out');
   goTo('home');
 }
 
 // ---------- new accounts ----------
 
-// Checks the fields of a new account. The admin page uses this too.
-function checkNewAccount(values, neededFields) {
-  const errors = findEmptyFields(values, neededFields);
+function checkNewAccount(values) {
+  const errors = findEmptyFields(values, ['name', 'email', 'password', 'uni', 'dept']);
   const emailPattern = /^\S+@\S+\.\S+$/;
   if (values.email && !emailPattern.test(values.email)) {
     errors.email = 'Enter a full email address.';
-  } else if (values.email && findUserByEmail(values.email)) {
-    errors.email = 'This email already has an account.';
   }
   if (values.password && values.password.length < 6) {
     errors.password = 'Use 6 characters or more.';
@@ -108,33 +110,43 @@ function checkNewAccount(values, neededFields) {
   return errors;
 }
 
-async function addUser(values, role) {
-  const user = {
-    id: getNextId(data.users),
-    name: values.name,
-    email: values.email,
-    hash: await hashPassword(values.email, values.password),
-    uni: values.uni || UNIVERSITIES[0],
-    dept: values.dept || 'Not set',
-    area: values.area || '',
-    role: role,
-    blocked: false
-  };
-  data.users.push(user);
-  saveData();
-  return user;
-}
-
 async function submitRegister(event) {
   event.preventDefault();
   const form = event.target;
   const values = readForm(form);
-  const errors = checkNewAccount(values, ['name', 'email', 'password', 'uni', 'dept']);
-  if (showErrors(form, errors)) {
+  if (showErrors(form, checkNewAccount(values))) {
     return;
   }
-  const user = await addUser(values, 'student');
-  finishLogin(user, 'Welcome to BookLoop');
+
+  const button = form.querySelector('.btn');
+  button.disabled = true;
+
+  // The database makes the profile from these values (see create_profile in 1-setup.sql).
+  const answer = await database.auth.signUp({
+    email: values.email,
+    password: values.password,
+    options: {
+      data: { name: values.name, uni: values.uni, dept: values.dept, area: values.area },
+      emailRedirectTo: window.location.origin + window.location.pathname
+    }
+  });
+  button.disabled = false;
+
+  if (answer.error) {
+    if (answer.error.code === 'user_already_exists') {
+      showErrors(form, { email: 'This email already has an account.' });
+    } else if (answer.error.code === 'weak_password') {
+      showErrors(form, { password: answer.error.message });
+    } else {
+      showErrors(form, { email: getErrorText(answer.error) });
+    }
+  } else if (answer.data.session) {
+    await finishLogin('Welcome to BookLoop');
+  } else {
+    // Only when "Confirm email" is on in Supabase.
+    showMessage('Check your email and open the link.');
+    goTo('login');
+  }
 }
 
 // ---------- profile ----------
@@ -224,19 +236,18 @@ function editProfilePage() {
   );
 }
 
-function saveProfile(event) {
+async function saveProfile(event) {
   event.preventDefault();
   const values = readForm(event.target);
   if (showErrors(event.target, findEmptyFields(values, ['name', 'dept']))) {
     return;
   }
-  currentUser.name = values.name;
-  currentUser.dept = values.dept;
-  currentUser.area = values.area;
+  const profile = { name: values.name, dept: values.dept, area: values.area };
   if (values.uni) {
-    currentUser.uni = values.uni;
+    profile.uni = values.uni;
   }
-  saveData();
-  showMessage('Profile saved');
-  goTo('profile');
+  if (await save(() => database.from('profiles').update(profile).eq('id', currentUser.id))) {
+    showMessage('Profile saved');
+    goTo('profile');
+  }
 }

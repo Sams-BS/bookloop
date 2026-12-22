@@ -127,20 +127,6 @@ function drawMenus(pageName) {
   document.getElementById('tabs').innerHTML = homeLink + browseLink + sellLink + chatLink + orderLink;
 }
 
-// The first click asks, the second click deletes everything.
-function resetDemo(button) {
-  if (button.textContent === 'Reset demo') {
-    button.textContent = 'Erase everything you added?';
-    return;
-  }
-  button.textContent = 'Reset demo';
-  data = getSampleData();
-  saveData();
-  setCurrentUser(null);
-  showMessage('Demo reset');
-  goTo('home');
-}
-
 function skipToContent(event) {
   event.preventDefault();
   document.getElementById('app').focus();
@@ -159,36 +145,102 @@ function openNewPage() {
   window.scrollTo(0, 0);
 }
 
-// Runs when BookLoop changes the data in another tab, for example a new chat message.
-// Pages with long forms are not redrawn, because that would erase the typing.
-function updateFromOtherTab(event) {
-  if (event.key !== DATA_KEY) {
+// ---------- live updates ----------
+
+let liveChannel = null;
+let updateTimer;
+
+// Supabase sends a signal when a book, chat, message or order changes.
+function startLiveUpdates() {
+  if (liveChannel) {
+    database.removeChannel(liveChannel);
+  }
+  liveChannel = database.channel('bookloop');
+  for (const table of ['books', 'chats', 'messages', 'orders']) {
+    liveChannel.on('postgres_changes', { event: '*', schema: 'public', table: table }, updateSoon);
+  }
+  liveChannel.subscribe();
+}
+
+// One sale can send many signals at once, so wait a moment and update only once.
+function updateSoon() {
+  clearTimeout(updateTimer);
+  updateTimer = setTimeout(updatePage, 300);
+}
+
+async function updatePage() {
+  if (isSaving) {
+    updateSoon();
     return;
   }
-  data = loadData();
-  loadCurrentUser();
-
-  const pagesToUpdate = ['home', 'browse', 'listing', 'chats', 'chat', 'orders', 'mylistings', 'profile'];
-  if (!pagesToUpdate.includes(getAddress().split('-')[0])) {
+  try {
+    await loadData();
+  } catch (error) {
+    console.log('Could not update: ' + error.message);
     return;
   }
 
-  // Keep a half-written chat message.
-  const oldInput = document.getElementById('message');
-  const oldText = oldInput ? oldInput.value : '';
-  const wasTyping = oldInput && oldInput === document.activeElement;
+  // A save started in the meantime. It draws the page itself when it is done.
+  if (isSaving) {
+    updateSoon();
+    return;
+  }
+
+  // Do not redraw pages with a big form, because someone may be filling it in.
+  const app = document.getElementById('app');
+  if (app.querySelector('form.panel, #price-slider')) {
+    return;
+  }
+
+  // Remember what was typed in the small forms, and put it back after drawing.
+  const typed = {};
+  for (const field of app.querySelectorAll('input[id], select[id]')) {
+    typed[field.id] = { value: field.value, checked: field.checked };
+  }
+  const focusedId = document.activeElement.id;
   showPage();
-  const newInput = document.getElementById('message');
-  if (newInput) {
-    newInput.value = oldText;
-    if (wasTyping) {
-      newInput.focus();
+  for (const field of app.querySelectorAll('input[id], select[id]')) {
+    if (typed[field.id]) {
+      field.value = typed[field.id].value;
+      field.checked = typed[field.id].checked;
+    }
+    if (focusedId && field.id === focusedId) {
+      field.focus();
     }
   }
 }
 
-window.addEventListener('hashchange', openNewPage);
-window.addEventListener('storage', updateFromOtherTab);
+// ---------- start ----------
 
-loadCurrentUser();
-openNewPage();
+async function startSite() {
+  const app = document.getElementById('app');
+  if (SUPABASE_KEY.includes('YOUR-PUBLISHABLE')) {
+    app.innerHTML = '<div class="empty"><p>Add the Supabase address and key in js/config.js.</p></div>';
+    return;
+  }
+  app.innerHTML = '<div class="empty"><p>Loading books...</p></div>';
+
+  try {
+    await loadData();
+  } catch (error) {
+    app.innerHTML = `
+      <div class="empty">
+        <p>${escapeHtml(getErrorText(error))}</p>
+        <button class="btn" onclick="startSite()">Try again</button>
+      </div>`;
+    return;
+  }
+
+  openNewPage();
+  startLiveUpdates();
+  window.addEventListener('hashchange', openNewPage);
+
+  // Phones stop live updates in the background, so update when the student comes back.
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      updateSoon();
+    }
+  });
+}
+
+startSite();

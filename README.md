@@ -14,16 +14,19 @@ Made by Group 05 for CSE495 (IT Project Management and Entrepreneurship), East W
 - 5% seller fee with payment records
 - Report a book or a student, with an admin page to handle reports and accounts
 
-## Run it
+## Set it up
 
-Open `index.html` in a browser. There is nothing to install.
+The site keeps its data in [Supabase](https://supabase.com), a free online database.
 
-## Demo accounts
+1. Create a Supabase project.
+2. Open **SQL Editor**, paste everything from `database/1-setup.sql` and press **Run**.
+3. Open **Authentication**, find the **Email** provider settings and turn off **Confirm email**.
+   (Supabase's own email service only sends to members of your Supabase team, so students would never get the email.)
+4. Copy the Project URL and the publishable key into `js/config.js`.
+5. Open the site and register. Then run `database/2-make-admin.sql` with your email to become an admin.
+6. If you want sample books, run `database/3-sample-books.sql` with your email.
 
-Pick a name on the login page, or log in with a demo email and the password `demo1234`.
-The emails are `nawshin`, `sams`, `zerin`, `shadman`, `omi` and `admin`, each followed by `@bookloop.demo`.
-
-To try a deal from both sides, open the site in two tabs and log in as a different student in each one.
+The publishable key can be public. **Never put the secret or service_role key, or the database password, in these files.**
 
 ## Files
 
@@ -31,21 +34,34 @@ To try a deal from both sides, open the site in two tabs and log in as a differe
 | --- | --- |
 | `index.html` | Header, footer and the empty space where pages are drawn |
 | `css/style.css` | Colours, fonts and layout |
-| `js/data.js` | Courses, universities, pickup points and sample books |
+| `js/config.js` | Address and public key of the database |
+| `js/data.js` | Courses, universities and pickup points |
 | `js/helpers.js` | Small functions used on many pages |
 | `js/art.js` | Book covers and icons |
-| `js/storage.js` | Saving, reading and finding data |
+| `js/database.js` | Reads from and writes to the online database |
 | `js/pages/` | One file for each part of the site (home, browse, book, sell, account, chat, orders, admin) |
-| `js/main.js` | Chooses which page to show |
+| `js/main.js` | Chooses which page to show, and live updates |
+| `js/lib/supabase.js` | The Supabase library (version 2.120.0), not our code |
+| `database/` | SQL files to run in Supabase |
 
 ## How to change things
 
 - **Colours:** edit the list at the top of `css/style.css`. Cover colours are at the top of `js/art.js`.
 - **Courses, universities, pickup points:** edit the lists at the top of `js/data.js`. A new pickup area also goes in `AREAS`.
-- **The 5% fee:** change `COMMISSION` in `js/data.js`, then the "5%" text on the pages.
-- **Sample books and accounts:** edit `getSampleData()` in `js/data.js`, then press "Reset demo" on the site.
+- **The 5% fee:** change `COMMISSION` in `js/data.js`, `0.05` in `confirm_handover` in the database, and the "5%" text on the pages.
 - **A new page:** write a function that returns HTML, add it to `PAGES` in `js/main.js`, and link to it with `#pagename`.
 
-## Good to know
+## Who can do what
 
-This is a front-end demo with no server. Everything is saved in the visitor's own browser, so people on different devices do not see each other's books or messages. Do not use a real password.
+The rules are in the database, so they work even if someone changes the website code in their browser.
+
+- Everyone can see books, profiles and reviews.
+- Only the buyer and the seller can read their chat. The admin cannot read chats.
+- Emails are shown to the other student only while an order is accepted.
+- Only the seller can edit a book or accept an order. A sale is finished only when both students confirm.
+- Fees and reports can be read by the admin. Sellers also see their own fees.
+
+## Not included yet
+
+- "Forgot password" and email confirmation need an email service (custom SMTP) in Supabase.
+- Fee payments are written down by the seller. The site does not take money.
